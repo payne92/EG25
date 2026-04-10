@@ -116,3 +116,140 @@ class EG25:
         resp = self.at(command, timeout=timeout)
         ok = resp.rstrip().endswith("OK")
         return ok, resp
+
+    # ── Device info ──────────────────────────────────────────────
+
+    def info(self):
+        """Return a dict of basic modem info."""
+        return {
+            "manufacturer": self.at("AT+CGMI").replace("OK", "").strip(),
+            "model": self.at("AT+CGMM").replace("OK", "").strip(),
+            "firmware": self.at("AT+CGMR").replace("OK", "").strip(),
+            "imei": self.at("AT+GSN").replace("OK", "").strip(),
+        }
+
+    # ── SIM ──────────────────────────────────────────────────────
+
+    def sim_status(self):
+        """Check SIM card status. Returns status string or error."""
+        return self.at("AT+CPIN?")
+
+    def sim_iccid(self):
+        """Read SIM ICCID."""
+        return self.at("AT+QCCID")
+
+    def sim_imsi(self):
+        """Read SIM IMSI."""
+        return self.at("AT+CIMI")
+
+    # ── Network ──────────────────────────────────────────────────
+
+    def signal_quality(self):
+        """Return (rssi, ber) tuple. RSSI 0-31 scale, 99=unknown."""
+        resp = self.at("AT+CSQ")
+        for line in resp.splitlines():
+            if "+CSQ:" in line:
+                parts = line.split(":")[1].strip().split(",")
+                return int(parts[0]), int(parts[1])
+        return None, None
+
+    def signal_dbm(self):
+        """Return approximate signal strength in dBm."""
+        rssi, _ = self.signal_quality()
+        if rssi is None or rssi == 99:
+            return None
+        return -113 + (2 * rssi)
+
+    def operator(self):
+        """Return current operator info."""
+        return self.at("AT+COPS?")
+
+    def registration_status(self):
+        """Return network registration status."""
+        return self.at("AT+CREG?")
+
+    def serving_cell(self):
+        """Return detailed serving cell info."""
+        return self.at('AT+QENG="servingcell"')
+
+    def network_scan(self, timeout=60000):
+        """Scan for available networks. Can take 30-60 seconds."""
+        return self.at("AT+COPS=?", timeout=timeout)
+
+    # ── APN / Data ───────────────────────────────────────────────
+
+    def apn_list(self):
+        """List configured APN profiles."""
+        return self.at("AT+CGDCONT?")
+
+    def set_apn(self, cid=1, apn="internet", pdp_type="IP"):
+        """Configure an APN."""
+        return self.at(f'AT+CGDCONT={cid},"{pdp_type}","{apn}"')
+
+    # ── SMS ──────────────────────────────────────────────────────
+
+    def sms_text_mode(self):
+        """Set SMS to text mode."""
+        return self.at("AT+CMGF=1")
+
+    def sms_send(self, number, message, timeout=10000):
+        """Send an SMS. Requires SIM and network registration."""
+        self.sms_text_mode()
+        self._flush()
+        self._write(f'AT+CMGS="{number}"\r'.encode())
+        time.sleep(0.5)
+        self._write((message + chr(26)).encode())
+        time.sleep(1)
+        return self._read(timeout=timeout).decode("utf-8", errors="replace")
+
+    def sms_list(self, status="ALL"):
+        """List SMS messages. Status: ALL, REC UNREAD, REC READ, STO UNSENT, STO SENT."""
+        self.sms_text_mode()
+        return self.at(f'AT+CMGL="{status}"')
+
+    def sms_read(self, index):
+        """Read SMS at given index."""
+        self.sms_text_mode()
+        return self.at(f"AT+CMGR={index}")
+
+    def sms_delete(self, index):
+        """Delete SMS at given index."""
+        return self.at(f"AT+CMGD={index}")
+
+    # ── GPS/GNSS ─────────────────────────────────────────────────
+
+    def gps_on(self):
+        """Enable GPS/GNSS."""
+        return self.at("AT+QGPS=1")
+
+    def gps_off(self):
+        """Disable GPS/GNSS."""
+        return self.at("AT+QGPSEND")
+
+    def gps_status(self):
+        """Check GPS fix status."""
+        return self.at("AT+QGPS?")
+
+    def gps_location(self):
+        """Get current GPS location (requires fix)."""
+        return self.at("AT+QGPSLOC=2")
+
+    def gps_nmea(self, sentence="GGA"):
+        """Read a specific NMEA sentence. Types: GGA, RMC, GSV, GSA, VTG, GLL."""
+        return self.at(f'AT+QGPSGNMEA="{sentence}"')
+
+    # ── USB / Modem config ───────────────────────────────────────
+
+    def usb_mode(self):
+        """Query current USB network mode. 0=PPP, 1=ECM, 2=MBIM, etc."""
+        return self.at('AT+QCFG="usbnet"')
+
+    def set_usb_mode(self, mode):
+        """Set USB network mode. Modem will reboot.
+        0=PPP, 1=ECM, 2=MBIM, 3=RNDIS
+        """
+        return self.at(f'AT+QCFG="usbnet",{mode}')
+
+    def reboot(self):
+        """Reboot the modem."""
+        return self.at("AT+CFUN=1,1")
