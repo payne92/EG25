@@ -41,6 +41,24 @@ python eg25.py
 eg25
 ```
 
+## Known issues
+
+### Serial port busy (`/dev/ttyUSB*` in use)
+
+On Linux, ModemManager often claims the Quectel serial ports as soon as they
+appear. If you see `PermissionError` or "device busy" errors, stop
+ModemManager before using this library:
+
+```bash
+sudo systemctl stop ModemManager
+```
+
+To prevent it from starting on boot:
+
+```bash
+sudo systemctl disable ModemManager
+```
+
 ## License
 
 MIT
