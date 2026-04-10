@@ -260,27 +260,17 @@ class EG25:
 def interactive_shell():
     """Interactive AT command shell."""
     print("EG25 Interactive AT Shell")
-    print("Type AT commands, 'info' for device info, 'quit' to exit.\n")
+    print("Commands: info, sms <number> <message>, quit")
+    print("Or type any AT command directly.\n")
 
     with EG25() as modem:
-        ok, resp = modem.at_ok("AT")
-        if ok:
-            print("Modem connected.\n")
-            info = modem.info()
-            for k, v in info.items():
-                print(f"  {k}: {v}")
-
-            rssi, ber = modem.signal_quality()
-            dbm = modem.signal_dbm()
-            print(f"  signal: CSQ {rssi} ({dbm} dBm)" if dbm else f"  signal: CSQ {rssi}")
-            print(f"  sim: {modem.sim_status()}")
-            print()
-        else:
-            print("Modem not responding.\n")
+        ok, _ = modem.at_ok("AT")
+        print("Modem connected.\n" if ok else "Modem not responding.\n")
 
         while True:
             try:
-                cmd = input("AT> ").strip()
+                print("AT> ", end="", flush=True)
+                cmd = input().strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 break
@@ -293,6 +283,13 @@ def interactive_shell():
                 info = modem.info()
                 for k, v in info.items():
                     print(f"  {k}: {v}")
+                continue
+            if cmd.lower().startswith("sms "):
+                parts = cmd.split(None, 2)
+                if len(parts) < 3:
+                    print("Usage: sms <number> <message>")
+                else:
+                    print(modem.sms_send(parts[1], parts[2]))
                 continue
 
             resp = modem.at(cmd)
