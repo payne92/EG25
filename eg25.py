@@ -1,6 +1,8 @@
 """
 EG25 Modem Interface — Python wrapper for Quectel EG25 modems over USB.
 
+Author: Andrew Payne <andy@payne.org>
+
 Uses pyusb for direct USB bulk transfers since macOS lacks a kernel
 serial driver for the Quectel vendor-specific interfaces.
 
@@ -253,3 +255,50 @@ class EG25:
     def reboot(self):
         """Reboot the modem."""
         return self.at("AT+CFUN=1,1")
+
+
+def interactive_shell():
+    """Interactive AT command shell."""
+    print("EG25 Interactive AT Shell")
+    print("Type AT commands, 'info' for device info, 'quit' to exit.\n")
+
+    with EG25() as modem:
+        ok, resp = modem.at_ok("AT")
+        if ok:
+            print("Modem connected.\n")
+            info = modem.info()
+            for k, v in info.items():
+                print(f"  {k}: {v}")
+
+            rssi, ber = modem.signal_quality()
+            dbm = modem.signal_dbm()
+            print(f"  signal: CSQ {rssi} ({dbm} dBm)" if dbm else f"  signal: CSQ {rssi}")
+            print(f"  sim: {modem.sim_status()}")
+            print()
+        else:
+            print("Modem not responding.\n")
+
+        while True:
+            try:
+                cmd = input("AT> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+
+            if not cmd:
+                continue
+            if cmd.lower() in ("quit", "exit", "q"):
+                break
+            if cmd.lower() == "info":
+                info = modem.info()
+                for k, v in info.items():
+                    print(f"  {k}: {v}")
+                continue
+
+            resp = modem.at(cmd)
+            print(resp)
+            print()
+
+
+if __name__ == "__main__":
+    interactive_shell()
