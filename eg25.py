@@ -3,24 +3,32 @@ EG25 Modem Interface — Python wrapper for Quectel EG25 modems over USB.
 
 Author: Andrew Payne <andy@payne.org>
 
-Uses pyusb for direct USB bulk transfers since macOS lacks a kernel
-serial driver for the Quectel vendor-specific interfaces.
+Supports two transports:
+  - pyusb:  Direct USB bulk transfers (macOS, or when no serial driver)
+  - serial: Via /dev/ttyUSB* or similar (Linux, when kernel driver is loaded)
 
-Usage:
-    from eg25 import EG25
-
-    modem = EG25()
-    modem.open()
-    print(modem.at("ATI"))
-    modem.close()
+Auto-detects which to use, or you can force one:
+    modem = EG25()                      # auto-detect
+    modem = EG25(port="/dev/ttyUSB2")   # force serial
+    modem = EG25(usb=True)              # force pyusb
 
 Or run directly for an interactive AT command shell:
     python eg25.py
 """
 
+import glob
 import time
-import usb.core
-import usb.util
+
+try:
+    import serial
+except ImportError:
+    serial = None
+
+try:
+    import usb.core
+    import usb.util
+except ImportError:
+    usb = None
 
 QUECTEL_VID = 0x2C7C
 EG25G_PID = 0x0125
@@ -36,30 +44,74 @@ NMEA_EP_OUT = 0x02
 NMEA_EP_IN_BULK = 0x82
 
 
+def _find_serial_port():
+    """Look for a Quectel AT command serial port."""
+    for pattern in ["/dev/ttyUSB2", "/dev/ttyACM*", "/dev/cu.usbmodem*"]:
+        for path in sorted(glob.glob(pattern)):
+            return path
+    return None
+
+
 class EG25:
-    def __init__(self, vid=QUECTEL_VID, pid=EG25G_PID):
+    def __init__(self, port=None, usb=False, vid=QUECTEL_VID, pid=EG25G_PID):
+        """Create an EG25 modem instance.
+
+        Args:
+            port: Serial port path (e.g. "/dev/ttyUSB2"). Forces serial mode.
+            usb: If True, force pyusb mode.
+            vid/pid: USB vendor/product ID for pyusb discovery.
+        """
         self.vid = vid
         self.pid = pid
-        self.dev = None
+        self._port = port
+        self._force_usb = usb
+        self._transport = None  # "serial" or "usb"
+        self._dev = None        # usb.core.Device or serial.Serial
 
     def open(self):
-        self.dev = usb.core.find(idVendor=self.vid, idProduct=self.pid)
-        if self.dev is None:
-            raise ConnectionError("EG25 not found on USB bus")
-        for i in range(5):
-            try:
-                if self.dev.is_kernel_driver_active(i):
-                    self.dev.detach_kernel_driver(i)
-            except (usb.core.USBError, NotImplementedError):
-                pass
-        self.dev.set_configuration()
+        if self._port:
+            self._open_serial(self._port)
+        elif self._force_usb:
+            self._open_usb()
+        else:
+            # Auto-detect: try serial first (less invasive), fall back to pyusb
+            port = _find_serial_port()
+            if port and serial:
+                self._open_serial(port)
+            else:
+                self._open_usb()
         self._flush()
         return self
 
+    def _open_serial(self, port):
+        if serial is None:
+            raise ImportError("pyserial is required for serial transport: pip install pyserial")
+        self._dev = serial.Serial(port, baudrate=115200, timeout=2)
+        self._transport = "serial"
+
+    def _open_usb(self):
+        if usb is None:
+            raise ImportError("pyusb is required for USB transport: pip install pyusb")
+        self._dev = usb.core.find(idVendor=self.vid, idProduct=self.pid)
+        if self._dev is None:
+            raise ConnectionError("EG25 not found on USB bus")
+        for i in range(5):
+            try:
+                if self._dev.is_kernel_driver_active(i):
+                    self._dev.detach_kernel_driver(i)
+            except (usb.core.USBError, NotImplementedError):
+                pass
+        self._dev.set_configuration()
+        self._transport = "usb"
+
     def close(self):
-        if self.dev:
-            usb.util.dispose_resources(self.dev)
-            self.dev = None
+        if self._dev is None:
+            return
+        if self._transport == "serial":
+            self._dev.close()
+        else:
+            usb.util.dispose_resources(self._dev)
+        self._dev = None
 
     def __enter__(self):
         self.open()
@@ -69,26 +121,42 @@ class EG25:
         self.close()
 
     def _flush(self):
-        """Drain any pending data from the AT bulk-in endpoint."""
-        for _ in range(10):
-            try:
-                self.dev.read(AT_EP_IN_BULK, 512, timeout=50)
-            except usb.core.USBTimeoutError:
-                break
+        """Drain any pending data."""
+        if self._transport == "serial":
+            self._dev.reset_input_buffer()
+        else:
+            for _ in range(10):
+                try:
+                    self._dev.read(AT_EP_IN_BULK, 512, timeout=50)
+                except usb.core.USBTimeoutError:
+                    break
 
     def _write(self, data, ep=AT_EP_OUT):
-        self.dev.write(ep, data)
+        if self._transport == "serial":
+            self._dev.write(data)
+        else:
+            self._dev.write(ep, data)
 
     def _read(self, ep=AT_EP_IN_BULK, size=4096, timeout=2000):
         """Read until timeout with no more data."""
-        buf = b""
-        while True:
-            try:
-                chunk = bytes(self.dev.read(ep, size, timeout=timeout))
+        if self._transport == "serial":
+            self._dev.timeout = timeout / 1000.0
+            buf = b""
+            while True:
+                chunk = self._dev.read(size)
+                if not chunk:
+                    break
                 buf += chunk
-            except usb.core.USBTimeoutError:
-                break
-        return buf
+            return buf
+        else:
+            buf = b""
+            while True:
+                try:
+                    chunk = bytes(self._dev.read(ep, size, timeout=timeout))
+                    buf += chunk
+                except usb.core.USBTimeoutError:
+                    break
+            return buf
 
     def at(self, command, timeout=2000):
         """Send an AT command and return the response string.
@@ -259,11 +327,21 @@ class EG25:
 
 def interactive_shell():
     """Interactive AT command shell."""
+    import sys
     print("EG25 Interactive AT Shell")
     print("Commands: info, sms <number> <message>, quit")
     print("Or type any AT command directly.\n")
 
-    with EG25() as modem:
+    # Accept optional --port argument
+    port = None
+    force_usb = False
+    for i, arg in enumerate(sys.argv[1:], 1):
+        if arg == "--port" and i < len(sys.argv) - 1:
+            port = sys.argv[i + 1]
+        elif arg == "--usb":
+            force_usb = True
+
+    with EG25(port=port, usb=force_usb) as modem:
         ok, _ = modem.at_ok("AT")
         print("Modem connected.\n" if ok else "Modem not responding.\n")
 

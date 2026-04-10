@@ -2,27 +2,35 @@
 
 Minimal Python interface for Quectel EG25 LTE modems over USB.
 
-Uses **pyusb** for direct USB bulk transfers — no kernel serial driver
-needed. Useful on macOS and other platforms where the Quectel USB
-interfaces don't get a `/dev/ttyUSB*` device node.
+Supports two transports:
+- **serial** — via `/dev/ttyUSB*` (Linux) or similar, using pyserial
+- **pyusb** — direct USB bulk transfers, for macOS and other platforms
+  where the Quectel interfaces don't get a `/dev/ttyUSB*` device node
+
+Auto-detects which to use based on what's available.
 
 ## Install
 
 ```bash
-pip install .
+pip install .[all]        # both transports
+pip install .[serial]     # serial only (Linux)
+pip install .[usb]        # pyusb only (macOS)
 ```
 
-Requires [libusb](https://libusb.info/). On macOS: `brew install libusb`.
+pyusb requires [libusb](https://libusb.info/). On macOS: `brew install libusb`.
 
 ## Usage
 
 ```python
 from eg25 import EG25
 
-with EG25() as modem:
+with EG25() as modem:                      # auto-detect transport
     print(modem.info())
     print(modem.signal_dbm(), "dBm")
-    print(modem.at("AT+COPS?"))
+
+# Or force a specific transport:
+modem = EG25(port="/dev/ttyUSB2")           # serial
+modem = EG25(usb=True)                      # pyusb
 ```
 
 ## Interactive shell
@@ -32,12 +40,6 @@ python eg25.py
 # or, if installed:
 eg25
 ```
-
-## How it works
-
-The EG25 exposes several USB interfaces. Interface 2 is the AT command
-port — this module claims it and does bulk reads/writes directly via
-pyusb, bypassing the need for a serial driver.
 
 ## License
 
